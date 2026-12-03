@@ -913,6 +913,40 @@ func TestForkRejectsTemplatePlatformMismatch(t *testing.T) {
 	}
 }
 
+func TestForkWorkspaceSpec(t *testing.T) {
+	seed := testutil.NewSpecWithArgs("/busybox", "sh")
+	seed.Mounts = []specs.Mount{{Type: "tmpfs", Destination: "/data/work"}}
+	mount := specs.Mount{Type: "bind", Source: t.TempDir(), Destination: "/data/work", Options: []string{"rw"}}
+	child, err := forkMountSpec(seed, []specs.Mount{mount})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if child.Mounts[0].Source != mount.Source || seed.Mounts[0].Type != "tmpfs" {
+		t.Fatal("child must mount its own directory without modifying the seed")
+	}
+	for _, test := range []struct {
+		name   string
+		mutate func(*specs.Mount)
+	}{
+		{"undeclared target", func(m *specs.Mount) { m.Destination = "/unreserved" }},
+		{"root target", func(m *specs.Mount) { m.Destination = "/" }},
+		{"missing source", func(m *specs.Mount) { m.Source += "/absent" }},
+		{"unsupported option", func(m *specs.Mount) { m.Options = []string{"shared"} }},
+		{"conflicting access", func(m *specs.Mount) { m.Options = []string{"ro", "rw"} }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			bad := mount
+			test.mutate(&bad)
+			if _, err := forkMountSpec(seed, []specs.Mount{bad}); err == nil {
+				t.Fatal("invalid workspace accepted")
+			}
+		})
+	}
+	if _, err := forkMountSpec(seed, []specs.Mount{mount, mount}); err == nil {
+		t.Fatal("duplicate workspace accepted")
+	}
+}
+
 func TestCreateTemplateRejectsGoferBackedMount(t *testing.T) {
 	rootfsDir, rootfsImage, cleanup := setupEROFSBusybox(t)
 	defer cleanup()

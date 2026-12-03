@@ -564,7 +564,7 @@ func (s *Sandbox) StartRoot(conf *config.Config, spec *specs.Spec) error {
 	}
 	defer conn.Close()
 
-	if !s.Template {
+	if !s.Template || conf.Network == config.NetworkNone {
 		var disableIPv6 bool
 		disableIPv6, err = getDisableIPv6(spec)
 		if err != nil {
@@ -575,8 +575,8 @@ func (s *Sandbox) StartRoot(conf *config.Config, spec *specs.Spec) error {
 			return fmt.Errorf("setting up network: %w", err)
 		}
 	}
-	// Template sandboxes intentionally leave the netstack empty. Children
-	// created from a template are later finished by Sandbox.Fork, which
+	// NetworkNone templates initialize loopback for local application prewarm.
+	// Children are later finished by Sandbox.Fork, which
 	// configures networking, installs seccomp filters, and releases the
 	// checkpoint wait inherited from the template.
 
@@ -3241,6 +3241,16 @@ func SetUserMappings(spec *specs.Spec, pid int) error {
 		}
 	}
 	return nil
+}
+
+// MountGofer attaches a per-container host directory through its isolated gofer.
+func (s *Sandbox) MountGofer(cid, source, target string, flags uint64, connection *os.File) error {
+	opts := control.MountOpts{
+		ContainerID: cid, Source: source, Target: target, FSType: "gofer", Flags: flags,
+		Data:        "cache=remote_revalidating,disable_fifo_open",
+		FilePayload: urpc.FilePayload{Files: []*os.File{connection}},
+	}
+	return s.call("Fs.Mount", &opts, nil)
 }
 
 // Mount mounts a filesystem in a container.

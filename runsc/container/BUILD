@@ -16,6 +16,7 @@ go_library(
         "state_file.go",
         "status.go",
         "template.go",
+        "template_mount.go",
     ],
     visibility = [
         "//runsc:__subpackages__",

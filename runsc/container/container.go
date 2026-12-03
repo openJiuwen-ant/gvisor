@@ -327,6 +327,10 @@ type ForkArgs struct {
 	// entries itself; existing process environments are unchanged.
 	Env []string
 
+	// Mounts replaces declared tmpfs workspace slots with per-child host directories.
+	// The seed must not retain open user files or a cwd inside these slots.
+	Mounts []specs.Mount
+
 	// BundleDir is recorded in container state metadata.
 	BundleDir string
 
@@ -558,6 +562,14 @@ func (t *Template) Fork(conf *config.Config, args ForkArgs) (*Container, error) 
 		Root:    &specs.Root{},
 		Linux:   &specs.Linux{CgroupsPath: args.CgroupPath},
 	}
+	if len(args.Mounts) != 0 {
+		var err error
+		spec, err = forkMountSpec(t.container.Spec, args.Mounts)
+		if err != nil {
+			return nil, err
+		}
+		spec.Linux.CgroupsPath = args.CgroupPath
+	}
 
 	c := &Container{
 		allowWrite: true,
@@ -630,6 +642,11 @@ func (t *Template) Fork(conf *config.Config, args ForkArgs) (*Container, error) 
 		NetworkArgs:  args.NetworkArgs,
 		BackendFiles: backendFiles,
 		BeforeStart: func() error {
+			if len(args.Mounts) != 0 {
+				if err := c.mountForkWorkspaces(conf, args.Mounts); err != nil {
+					return err
+				}
+			}
 			c.changeStatus(Created)
 			return c.saveLocked()
 		},

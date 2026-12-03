@@ -366,6 +366,11 @@ type Loader struct {
 	// +checklocks:mu
 	networkArgs *CreateLinksAndRoutesArgs
 
+	// forkStartupAttempted is distinct from the seed loopback configuration.
+	//
+	// +checklocks:mu
+	forkStartupAttempted bool
+
 	// pinRing accumulates host FDs to pin before seccomp filters are
 	// installed.
 	pinRing pinring.PinRing
@@ -1156,8 +1161,9 @@ func (l *Loader) ConfigureNetwork(s inet.Stack) error {
 		eps.Stack.SetNFTables(nftables.NewNFTables(eps.Stack, eps.Stack.Clock(), eps.Stack.SecureRNG()))
 	}
 	n := &Network{
-		Stack:  eps.Stack,
-		Kernel: l.k,
+		Stack:            eps.Stack,
+		Kernel:           l.k,
+		PreserveLoopback: l.templateSandbox,
 	}
 	if err := n.CreateLinksAndRoutes(networkArgs, nil); err != nil {
 		return err
@@ -2924,7 +2930,7 @@ func (l *Loader) updateForkMetadata(id string, env []string) {
 func (l *Loader) serveTemplate() {
 	select {
 	case <-l.templateCheckpoint:
-	case <-gtime.After(20 * gtime.Second):
+	case <-gtime.After(120 * gtime.Second):
 		log.Warningf("template: timed out waiting for a checkpoint request")
 		os.Exit(1)
 	}
