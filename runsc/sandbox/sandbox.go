@@ -3243,6 +3243,16 @@ func SetUserMappings(spec *specs.Spec, pid int) error {
 	return nil
 }
 
+// MountGofer attaches a per-container host directory through its isolated gofer.
+func (s *Sandbox) MountGofer(cid, source, target string, flags uint64, connection *os.File) error {
+	opts := control.MountOpts{
+		ContainerID: cid, Source: source, Target: target, FSType: "gofer", Flags: flags,
+		Data:        "cache=remote_revalidating,disable_fifo_open",
+		FilePayload: urpc.FilePayload{Files: []*os.File{connection}},
+	}
+	return s.call("Fs.Mount", &opts, nil)
+}
+
 // Mount mounts a filesystem in a container.
 func (s *Sandbox) Mount(cid, fstype, src, dest string) error {
 	var files []*os.File
