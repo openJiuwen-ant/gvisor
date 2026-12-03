@@ -264,7 +264,7 @@ func CreateTemplate(conf *config.Config, args TemplateArgs) (*Template, error) {
 	if err := c.Start(conf); err != nil {
 		return nil, fmt.Errorf("starting template container: %w", err)
 	}
-	if err := readyR.SetReadDeadline(time.Now().Add(20 * time.Second)); err != nil {
+	if err := readyR.SetReadDeadline(time.Now().Add(120 * time.Second)); err != nil {
 		return nil, err
 	}
 	var ready [1]byte

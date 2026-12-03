@@ -72,6 +72,9 @@ type Network struct {
 	Stack  *stack.Stack
 	Kernel *kernel.Kernel
 
+	// PreserveLoopback keeps a seed's local endpoints and routes when adding child links.
+	PreserveLoopback bool
+
 	// PluginStack is a third-party network stack to use in place of
 	// netstack when non-nil.
 	PluginStack plugin.PluginStack
@@ -316,7 +319,34 @@ func (n *Network) CreateLinksAndRoutes(args *CreateLinksAndRoutesArgs, _ *struct
 	var routes []tcpip.Route
 
 	// Loopback normally appear before other interfaces.
+loopbacks:
 	for _, link := range args.LoopbackLinks {
+		if n.PreserveLoopback {
+			for existing, info := range n.Stack.NICInfo() {
+				if info.Name != link.Name || !info.Flags.Loopback {
+					continue
+				}
+				for _, wanted := range link.Addresses {
+					found := false
+					for _, address := range info.ProtocolAddresses {
+						if address.AddressWithPrefix.Address == ipToAddress(wanted.Address) && address.AddressWithPrefix.PrefixLen == wanted.PrefixLen {
+							found = true
+							break
+						}
+					}
+					if !found {
+						return fmt.Errorf("fork loopback %q cannot change seed addresses", link.Name)
+					}
+				}
+				nicids[link.Name] = existing
+				for _, route := range n.Stack.GetRouteTable() {
+					if route.NIC == existing {
+						routes = append(routes, route)
+					}
+				}
+				continue loopbacks
+			}
+		}
 		nicID := n.Stack.NextNICID()
 		nicids[link.Name] = nicID
 

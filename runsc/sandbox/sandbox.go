@@ -564,7 +564,7 @@ func (s *Sandbox) StartRoot(conf *config.Config, spec *specs.Spec) error {
 	}
 	defer conn.Close()
 
-	if !s.Template {
+	if !s.Template || conf.Network == config.NetworkNone {
 		var disableIPv6 bool
 		disableIPv6, err = getDisableIPv6(spec)
 		if err != nil {
@@ -575,8 +575,8 @@ func (s *Sandbox) StartRoot(conf *config.Config, spec *specs.Spec) error {
 			return fmt.Errorf("setting up network: %w", err)
 		}
 	}
-	// Template sandboxes intentionally leave the netstack empty. Children
-	// created from a template are later finished by Sandbox.Fork, which
+	// NetworkNone templates initialize loopback for local application prewarm.
+	// Children are later finished by Sandbox.Fork, which
 	// configures networking, installs seccomp filters, and releases the
 	// checkpoint wait inherited from the template.
 

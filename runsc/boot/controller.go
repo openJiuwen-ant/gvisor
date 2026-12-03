@@ -1390,7 +1390,7 @@ func (cm *containerManager) StartForked(args *CreateLinksAndRoutesArgs, _ *struc
 	if args == nil {
 		return fmt.Errorf("fork startup requires explicit network arguments")
 	}
-	if cm.l.networkArgs != nil {
+	if cm.l.forkStartupAttempted {
 		return fmt.Errorf("fork startup has already been attempted")
 	}
 	stack := cm.l.k.RootNetworkNamespace().Stack()
@@ -1404,6 +1404,7 @@ func (cm *containerManager) StartForked(args *CreateLinksAndRoutesArgs, _ *struc
 	if err := cm.setNetworkArgs(args); err != nil {
 		return err
 	}
+	cm.l.forkStartupAttempted = true
 	if err := cm.l.ConfigureNetwork(stack); err != nil {
 		return fmt.Errorf("configuring fork network: %w", err)
 	}
