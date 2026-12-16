@@ -44,6 +44,7 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/state/stateio"
 	"gvisor.dev/gvisor/pkg/sentry/state/stateipc"
 	"gvisor.dev/gvisor/pkg/sentry/vfs"
+	"gvisor.dev/gvisor/pkg/state/statefile"
 	"gvisor.dev/gvisor/pkg/tcpip/link/fdbased"
 	"gvisor.dev/gvisor/pkg/unet"
 	"gvisor.dev/gvisor/pkg/urpc"
@@ -582,6 +583,21 @@ type RestoreOpts struct {
 	SplitFSRestore bool `json:"split_fsrestore"`
 }
 
+// Recheck the kernel state schema before allowing another reader or writer.
+func (o *RestoreOpts) canRestoreLegacyCheckpoint(reader string, metadata map[string]string) bool {
+	if reader != "release-20261216.0-demand-restore.2" || !o.HavePagesFile || o.SplitFSRestore || o.HaveDeviceFile {
+		return false
+	}
+	switch metadata[VersionKey] {
+	case "release-20261012.0-akernel.2-2-g63de4896444e",
+		"release-20261012.0-akernel.3-1-g49590af731d7":
+		compression, err := statefile.CompressionLevelFromMetadata(metadata)
+		return err == nil && compression == statefile.CompressionLevelNone
+	default:
+		return false
+	}
+}
+
 // Restore loads a container from a statefile.
 // The container's current kernel is destroyed, a restore environment is
 // created, and the kernel is recreated with the restore state file. The
@@ -707,7 +723,10 @@ func (cm *containerManager) Restore(o *RestoreOpts, _ *struct{}) (retErr error) 
 	checkpointVersion := cm.restorer.metadata[VersionKey]
 	currentVersion := version.Version()
 	if checkpointVersion != currentVersion {
-		return fmt.Errorf("runsc version does not match across checkpoint restore, checkpoint: %v current: %v", checkpointVersion, currentVersion)
+		if !o.canRestoreLegacyCheckpoint(currentVersion, cm.restorer.metadata) {
+			return fmt.Errorf("runsc version does not match across checkpoint restore, checkpoint: %v current: %v", checkpointVersion, currentVersion)
+		}
+		cm.restorer.legacyCheckpoint = true
 	}
 	timer.Reached("restorer initialized")
 	return cm.restorer.restoreContainerInfo(cm.l, &cm.l.root)

@@ -88,3 +88,37 @@ func TestArgsTrackerLimit(t *testing.T) {
 		t.Error("shouldReport after limit was reached, got: true, want: false")
 	}
 }
+
+func TestLegacyCheckpointCompatibility(t *testing.T) {
+	const reader = "release-20261216.0-demand-restore.2"
+	split := RestoreOpts{HavePagesFile: true}
+	check := func(opts RestoreOpts, dst, src, compression string, want bool) {
+		t.Helper()
+		meta := map[string]string{VersionKey: src}
+		if compression != "" {
+			meta["compression"] = compression
+		}
+		for _, background := range []bool{false, true} {
+			opts.Background = background
+			if opts.canRestoreLegacyCheckpoint(dst, meta) != want {
+				t.Errorf("reader=%q metadata=%v options=%+v: want %t", dst, meta, opts, want)
+			}
+		}
+	}
+	for _, writer := range []string{"release-20261012.0-akernel.2-2-g63de4896444e", "release-20261012.0-akernel.3-1-g49590af731d7"} {
+		check(split, reader, writer, "", true)
+		check(split, reader, writer, "none", true)
+		check(RestoreOpts{}, reader, writer, "none", false)
+		check(RestoreOpts{HavePagesFile: true, SplitFSRestore: true}, reader, writer, "none", false)
+		check(RestoreOpts{HavePagesFile: true, HaveDeviceFile: true}, reader, writer, "none", false)
+		for _, level := range []string{"flate-best-speed", "unknown", "none "} {
+			check(split, reader, writer, level, false)
+		}
+		for _, other := range []string{"", writer, reader + "-future", reader + "-dirty"} {
+			check(split, other, writer, "none", false)
+		}
+		for _, other := range []string{"", "unrelated", reader, writer[:len(writer)-1], writer + "-dirty"} {
+			check(split, reader, other, "none", false)
+		}
+	}
+}

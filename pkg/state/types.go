@@ -32,8 +32,9 @@ type typeEntry struct {
 // reconciledTypeEntry is a reconciled entry in the typeDatabase.
 type reconciledTypeEntry struct {
 	wire.Type
-	LocalType  reflect.Type
-	FieldOrder []int
+	LocalType    reflect.Type
+	FieldOrder   []int
+	missingValue any // For the one slot mapped to -1, if any.
 }
 
 // typeEncodeDatabase is an internal TypeInfo database for encoding.
@@ -54,6 +55,7 @@ func makeTypeEncodeDatabase() typeEncodeDatabase {
 
 // typeDecodeDatabase is an internal TypeInfo database for decoding.
 type typeDecodeDatabase struct {
+	defaults map[string]any
 	// byID maps by ID to type.
 	byID []*reconciledTypeEntry
 
@@ -62,11 +64,6 @@ type typeDecodeDatabase struct {
 	// used to lookup types by name, since they may not be reconciled and
 	// there's little value to deleting from this map.
 	pending []*wire.Type
-}
-
-// makeTypeDecodeDatabase makes a typeDatabase.
-func makeTypeDecodeDatabase() typeDecodeDatabase {
-	return typeDecodeDatabase{}
 }
 
 // lookupTypeInfo extracts the metadata for a type.
@@ -97,6 +94,28 @@ func lookupTypeInfo(typ reflect.Type) (wire.Type, bool) {
 		return wire.Type{}, false
 	}
 	return wire.Type{Name: t.StateTypeName(), Fields: t.StateFields()}, true
+}
+
+// Fill the single gap only if the saved fields otherwise match exactly.
+func (rte *reconciledTypeEntry) fillMissing(saved []string, defaults map[string]any) bool {
+	if defaults == nil || len(rte.Fields) != len(saved)+1 {
+		return false
+	}
+	i := 0
+	for i < len(saved) && rte.Fields[i] == saved[i] {
+		i++
+	}
+	value, ok := defaults[rte.Name+"."+rte.Fields[i]]
+	if !ok || !slices.Equal(rte.Fields[i+1:], saved[i:]) {
+		return false
+	}
+	order := make([]int, len(saved), len(rte.Fields))
+	for j := range order {
+		order[j] = j
+	}
+	rte.FieldOrder = slices.Insert(order, i, -1)
+	rte.missingValue = value
+	return true
 }
 
 // Lookup looks up or registers the given object.
@@ -216,6 +235,10 @@ func (tbd *typeDecodeDatabase) Lookup(id typeID, typ reflect.Type) *reconciledTy
 	// field name does not match, it will be caught in the general purpose
 	// code below.
 	if len(fields) != len(pending.Fields) {
+		if rte.fillMissing(pending.Fields, tbd.defaults) {
+			tbd.byID[id-1] = rte
+			return rte
+		}
 		Failf("type %q contains different fields: %v (decode) and %v (encode)",
 			name, fields, pending.Fields)
 	}

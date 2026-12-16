@@ -1126,6 +1126,40 @@ func (k *Kernel) invalidateUnsavableMappings(ctx context.Context) error {
 	return nil
 }
 
+// LegacyCheckpointRestore marks a validated legacy checkpoint in the restore context.
+type LegacyCheckpointRestore struct{}
+
+func (k *Kernel) restoreLegacyUserNamespaces() error {
+	// Legacy images have no tracer credential or per-mm namespace snapshot.
+	// Never infer these for traced tasks or nested user namespaces.
+	root := k.RootUserNamespace()
+	if root == nil {
+		return fmt.Errorf("legacy checkpoint restore without root user namespace")
+	}
+	// Validate all tasks before updating any address space, including a pending exec.
+	k.tasks.mu.RLock()
+	defer k.tasks.mu.RUnlock()
+	spaces := make([]*mm.MemoryManager, 0, len(k.tasks.Root.tids))
+	for t := range k.tasks.Root.tids {
+		if creds := t.Credentials(); t.Tracer() != nil || creds == nil || creds.UserNamespace != root {
+			return fmt.Errorf("legacy checkpoint restore requires untraced tasks in the root user namespace")
+		}
+		spaces = append(spaces, t.image.MemoryManager)
+		if r, ok := t.runState.(*runExecveAfterSiblingExitStop); ok {
+			if r == nil || r.image == nil || r.image.MemoryManager == nil || r.newCreds == nil || r.newCreds.UserNamespace != root {
+				return fmt.Errorf("legacy checkpoint restore requires a valid pending exec in the root user namespace")
+			}
+			spaces = append(spaces, r.image.MemoryManager)
+		}
+	}
+	for _, m := range spaces {
+		if m != nil && m.UserNamespace() == nil {
+			m.SetUserNamespace(root)
+		}
+	}
+	return nil
+}
+
 // LoadFrom restores k from r.
 //
 // Preconditions: k is not in use.
@@ -1166,9 +1200,22 @@ func (k *Kernel) LoadFrom(ctx context.Context, r io.Reader, asyncMFLoader *Async
 
 	// Load the kernel state.
 	kernelStart := time.Now()
-	stats, err := state.Load(ctx, r, k)
+	var defaults map[string]any
+	if ctx.Value(LegacyCheckpointRestore{}) == true {
+		defaults = map[string]any{
+			"pkg/sentry/kernel.Task.ptracerCreds":     (*auth.Credentials)(nil),
+			"pkg/sentry/kernel.TaskImage.NotDumpable": true,
+			"pkg/sentry/mm.MemoryManager.userNS":      (*auth.UserNamespace)(nil),
+		}
+	}
+	stats, err := state.LoadWithDefaults(ctx, r, k, defaults)
 	if err != nil {
 		return err
+	}
+	if defaults != nil {
+		if err := k.restoreLegacyUserNamespaces(); err != nil {
+			return err
+		}
 	}
 	log.Infof("Kernel load stats: %s", stats.String())
 	log.Infof("Kernel load took [%s].", time.Since(kernelStart))

@@ -108,11 +108,17 @@ func Save(ctx context.Context, w io.Writer, rootPtr any) (Stats, error) {
 
 // Load loads a checkpoint.
 func Load(ctx context.Context, r io.Reader, rootPtr any) (Stats, error) {
+	return LoadWithDefaults(ctx, r, rootPtr, nil)
+}
+
+// LoadWithDefaults permits one missing field per type, keyed by "type.field".
+// All remaining fields must match in order.
+func LoadWithDefaults(ctx context.Context, r io.Reader, rootPtr any, defaults map[string]any) (Stats, error) {
 	// Create the decoding state.
 	ds := decodeState{
 		ctx:      ctx,
 		r:        wire.Reader{Reader: r},
-		types:    makeTypeDecodeDatabase(),
+		types:    typeDecodeDatabase{defaults: defaults},
 		deferred: make(map[objectID]wire.Object),
 	}
 

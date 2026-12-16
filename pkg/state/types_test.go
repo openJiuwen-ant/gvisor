@@ -17,6 +17,7 @@ package state
 import (
 	"bytes"
 	"errors"
+	"slices"
 	"testing"
 )
 
@@ -50,5 +51,21 @@ func TestBinaryErrors(t *testing.T) {
 	}
 	if _, err := Load(t.Context(), &buf, &binaryFailure{}); !errors.Is(err, errBinary) {
 		t.Fatalf("Load = %v, want %v", err, errBinary)
+	}
+}
+
+func TestLegacyCheckpointFieldOrder(t *testing.T) {
+	var entry reconciledTypeEntry
+	entry.Name, entry.Fields = "T", []string{"a", "b", "c"}
+	for i, saved := range [][]string{{"b", "c"}, {"a", "c"}, {"a", "b"}} {
+		want := [][]int{{-1, 0, 1}, {0, -1, 1}, {0, 1, -1}}[i]
+		if !entry.fillMissing(saved, map[string]any{"T." + entry.Fields[i]: true}) || !slices.Equal(entry.FieldOrder, want) || entry.missingValue != true {
+			t.Errorf("incorrect mapping for %v: %v", saved, entry.FieldOrder)
+		}
+	}
+	for _, saved := range [][]string{{"a", "b"}, {"c", "a"}, {"a"}, {"a", "c", "d"}, {"a", "x"}} {
+		if entry.fillMissing(saved, map[string]any{"T.b": true}) {
+			t.Errorf("accepted unrelated schema: %v", saved)
+		}
 	}
 }
