@@ -17,6 +17,7 @@ package state
 import (
 	"bytes"
 	"errors"
+	"slices"
 	"testing"
 )
 
@@ -54,13 +55,16 @@ func TestBinaryErrors(t *testing.T) {
 }
 
 func TestLegacyCheckpointFieldOrder(t *testing.T) {
-	current := []string{"a", "b", "c"}
-	got := defaultOrder(current, []string{"a", "c"}, "b")
-	if len(got) != 3 || got[0] != 0 || got[1] != -1 || got[2] != 1 {
-		t.Errorf("bad migration map: %v", got)
+	var entry reconciledTypeEntry
+	entry.Name, entry.Fields = "T", []string{"a", "b", "c"}
+	for i, saved := range [][]string{{"b", "c"}, {"a", "c"}, {"a", "b"}} {
+		want := [][]int{{-1, 0, 1}, {0, -1, 1}, {0, 1, -1}}[i]
+		if !entry.fillMissing(saved, map[string]any{"T." + entry.Fields[i]: true}) || !slices.Equal(entry.FieldOrder, want) || entry.missingValue != true {
+			t.Errorf("incorrect mapping for %v: %v", saved, entry.FieldOrder)
+		}
 	}
 	for _, saved := range [][]string{{"a", "b"}, {"c", "a"}, {"a"}, {"a", "c", "d"}, {"a", "x"}} {
-		if defaultOrder(current, saved, "b") != nil {
+		if entry.fillMissing(saved, map[string]any{"T.b": true}) {
 			t.Errorf("accepted unrelated schema: %v", saved)
 		}
 	}

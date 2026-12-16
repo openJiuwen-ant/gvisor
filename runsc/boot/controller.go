@@ -583,11 +583,9 @@ type RestoreOpts struct {
 	SplitFSRestore bool `json:"split_fsrestore"`
 }
 
-// canRestoreLegacyCheckpoint permits only the tested reader and writers.
-// Recheck the kernel state schema before adding another version.
+// Recheck the kernel state schema before allowing another reader or writer.
 func (o *RestoreOpts) canRestoreLegacyCheckpoint(reader string, metadata map[string]string) bool {
-	if reader != "release-20261216.0-demand-restore.2" || !o.HavePagesFile ||
-		o.SplitFSRestore || o.HaveDeviceFile {
+	if reader != "release-20261216.0-demand-restore.2" || !o.HavePagesFile || o.SplitFSRestore || o.HaveDeviceFile {
 		return false
 	}
 	switch metadata[VersionKey] {

@@ -492,9 +492,7 @@ func (r *restorer) restore(l *Loader) error {
 		vfs.CtxRestoreFilesystemFDMap:     restoreMnts.fdmap,
 		pgalloc.CtxMemoryFileMap:          restoreMnts.mfmap,
 		devutil.CtxDevGoferClientProvider: l.k,
-	}
-	if r.legacyCheckpoint {
-		ctxValues[kernel.LegacyCheckpointRestore{}] = true
+		kernel.LegacyCheckpointRestore{}:  r.legacyCheckpoint,
 	}
 	ctx = context.WithValues(ctx, ctxValues)
 	if l.fsRestore != nil {

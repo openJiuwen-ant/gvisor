@@ -91,48 +91,34 @@ func TestArgsTrackerLimit(t *testing.T) {
 
 func TestLegacyCheckpointCompatibility(t *testing.T) {
 	const reader = "release-20261216.0-demand-restore.2"
-	writers := []string{
-		"release-20261012.0-akernel.2-2-g63de4896444e",
-		"release-20261012.0-akernel.3-1-g49590af731d7",
-	}
-	layouts := []struct {
-		name string
-		opts RestoreOpts
-	}{
-		{name: "missing-pages-file", opts: RestoreOpts{}},
-		{name: "splitfs-restore", opts: RestoreOpts{HavePagesFile: true, SplitFSRestore: true}},
-		{name: "device-file", opts: RestoreOpts{HavePagesFile: true, HaveDeviceFile: true}},
-	}
-	for _, writer := range writers {
+	split := RestoreOpts{HavePagesFile: true}
+	check := func(opts RestoreOpts, dst, src, compression string, want bool) {
+		t.Helper()
+		meta := map[string]string{VersionKey: src}
+		if compression != "" {
+			meta["compression"] = compression
+		}
 		for _, background := range []bool{false, true} {
-			opts := RestoreOpts{HavePagesFile: true, Background: background}
-			metadata := map[string]string{VersionKey: writer, "compression": "none"}
-			if !opts.canRestoreLegacyCheckpoint(reader, metadata) ||
-				!opts.canRestoreLegacyCheckpoint(reader, map[string]string{VersionKey: writer}) {
-				t.Errorf("rejected split checkpoint from %q (background=%t)", writer, background)
+			opts.Background = background
+			if opts.canRestoreLegacyCheckpoint(dst, meta) != want {
+				t.Errorf("reader=%q metadata=%v options=%+v: want %t", dst, meta, opts, want)
 			}
-			for _, layout := range layouts {
-				o := layout.opts
-				o.Background = background
-				if o.canRestoreLegacyCheckpoint(reader, metadata) {
-					t.Errorf("accepted %s from %q (background=%t)", layout.name, writer, background)
-				}
-			}
-			for _, level := range []string{"flate-best-speed", "unknown", "none "} {
-				if opts.canRestoreLegacyCheckpoint(reader, map[string]string{VersionKey: writer, "compression": level}) {
-					t.Errorf("accepted compression %q from %q", level, writer)
-				}
-			}
-			for _, other := range []string{"", writer, reader + "-future", reader + "-dirty"} {
-				if opts.canRestoreLegacyCheckpoint(other, metadata) {
-					t.Errorf("accepted unqualified reader %q", other)
-				}
-			}
-			for _, other := range []string{"", "unrelated", reader, writer[:len(writer)-1], writer + "-dirty"} {
-				if opts.canRestoreLegacyCheckpoint(reader, map[string]string{VersionKey: other}) {
-					t.Errorf("accepted unqualified writer %q", other)
-				}
-			}
+		}
+	}
+	for _, writer := range []string{"release-20261012.0-akernel.2-2-g63de4896444e", "release-20261012.0-akernel.3-1-g49590af731d7"} {
+		check(split, reader, writer, "", true)
+		check(split, reader, writer, "none", true)
+		check(RestoreOpts{}, reader, writer, "none", false)
+		check(RestoreOpts{HavePagesFile: true, SplitFSRestore: true}, reader, writer, "none", false)
+		check(RestoreOpts{HavePagesFile: true, HaveDeviceFile: true}, reader, writer, "none", false)
+		for _, level := range []string{"flate-best-speed", "unknown", "none "} {
+			check(split, reader, writer, level, false)
+		}
+		for _, other := range []string{"", writer, reader + "-future", reader + "-dirty"} {
+			check(split, other, writer, "none", false)
+		}
+		for _, other := range []string{"", "unrelated", reader, writer[:len(writer)-1], writer + "-dirty"} {
+			check(split, reader, other, "none", false)
 		}
 	}
 }

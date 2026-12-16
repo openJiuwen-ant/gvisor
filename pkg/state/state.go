@@ -111,24 +111,16 @@ func Load(ctx context.Context, r io.Reader, rootPtr any) (Stats, error) {
 	return LoadWithDefaults(ctx, r, rootPtr, nil)
 }
 
-// FieldDefault describes one field absent from an older serialized type.
-type FieldDefault struct {
-	Name  string
-	Value any
-}
-
-// LoadWithDefaults permits exactly one named omission per specified type.
-// Remaining fields must appear in the original order. Defaults apply to this load only.
-func LoadWithDefaults(ctx context.Context, r io.Reader, rootPtr any, defaults map[string]FieldDefault) (Stats, error) {
+// LoadWithDefaults permits one missing field per type, keyed by "type.field".
+// All remaining fields must match in order.
+func LoadWithDefaults(ctx context.Context, r io.Reader, rootPtr any, defaults map[string]any) (Stats, error) {
 	// Create the decoding state.
 	ds := decodeState{
 		ctx:      ctx,
 		r:        wire.Reader{Reader: r},
-		types:    makeTypeDecodeDatabase(),
+		types:    typeDecodeDatabase{defaults: defaults},
 		deferred: make(map[objectID]wire.Object),
 	}
-
-	ds.types.defaults = defaults
 
 	// Attempt our decode.
 	err := safely(func() {

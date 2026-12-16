@@ -55,7 +55,7 @@ func makeTypeEncodeDatabase() typeEncodeDatabase {
 
 // typeDecodeDatabase is an internal TypeInfo database for decoding.
 type typeDecodeDatabase struct {
-	defaults map[string]FieldDefault
+	defaults map[string]any
 	// byID maps by ID to type.
 	byID []*reconciledTypeEntry
 
@@ -64,11 +64,6 @@ type typeDecodeDatabase struct {
 	// used to lookup types by name, since they may not be reconciled and
 	// there's little value to deleting from this map.
 	pending []*wire.Type
-}
-
-// makeTypeDecodeDatabase makes a typeDatabase.
-func makeTypeDecodeDatabase() typeDecodeDatabase {
-	return typeDecodeDatabase{}
 }
 
 // lookupTypeInfo extracts the metadata for a type.
@@ -101,24 +96,26 @@ func lookupTypeInfo(typ reflect.Type) (wire.Type, bool) {
 	return wire.Type{Name: t.StateTypeName(), Fields: t.StateFields()}, true
 }
 
-// defaultOrder accepts a single insertion into an otherwise identical schema.
-func defaultOrder(current, saved []string, field string) []int {
-	i := slices.Index(current, field)
-	if i < 0 || len(saved)+1 != len(current) || !slices.Equal(current[:i], saved[:i]) || !slices.Equal(current[i+1:], saved[i:]) {
-		return nil
+// Fill the single gap only if the saved fields otherwise match exactly.
+func (rte *reconciledTypeEntry) fillMissing(saved []string, defaults map[string]any) bool {
+	if defaults == nil || len(rte.Fields) != len(saved)+1 {
+		return false
 	}
-	order := make([]int, len(current))
+	i := 0
+	for i < len(saved) && rte.Fields[i] == saved[i] {
+		i++
+	}
+	value, ok := defaults[rte.Name+"."+rte.Fields[i]]
+	if !ok || !slices.Equal(rte.Fields[i+1:], saved[i:]) {
+		return false
+	}
+	order := make([]int, len(saved), len(rte.Fields))
 	for j := range order {
-		switch {
-		case j < i:
-			order[j] = j
-		case j == i:
-			order[j] = -1
-		default:
-			order[j] = j - 1
-		}
+		order[j] = j
 	}
-	return order
+	rte.FieldOrder = slices.Insert(order, i, -1)
+	rte.missingValue = value
+	return true
 }
 
 // Lookup looks up or registers the given object.
@@ -238,12 +235,9 @@ func (tbd *typeDecodeDatabase) Lookup(id typeID, typ reflect.Type) *reconciledTy
 	// field name does not match, it will be caught in the general purpose
 	// code below.
 	if len(fields) != len(pending.Fields) {
-		if def, ok := tbd.defaults[name]; ok {
-			if order := defaultOrder(fields, pending.Fields, def.Name); order != nil {
-				rte.FieldOrder, rte.missingValue = order, def.Value
-				tbd.byID[id-1] = rte
-				return rte
-			}
+		if rte.fillMissing(pending.Fields, tbd.defaults) {
+			tbd.byID[id-1] = rte
+			return rte
 		}
 		Failf("type %q contains different fields: %v (decode) and %v (encode)",
 			name, fields, pending.Fields)
