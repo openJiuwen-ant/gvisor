@@ -16,14 +16,22 @@ package kernel
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"gvisor.dev/gvisor/pkg/errors/linuxerr"
+	"gvisor.dev/gvisor/pkg/hostarch"
+	"gvisor.dev/gvisor/pkg/sentry/pgalloc"
 	"gvisor.dev/gvisor/pkg/sentry/state/stateio"
+	"gvisor.dev/gvisor/pkg/sentry/usage"
 )
 
 func TestAsyncMFLoaderStartupError(t *testing.T) {
@@ -48,6 +56,103 @@ func TestAsyncMFLoaderStartupError(t *testing.T) {
 		}
 		loader.PrefetchAll()
 	})
+}
+
+// closeCountingReader tracks release of an in-memory pages file source.
+type closeCountingReader struct {
+	*bytes.Reader
+	closed atomic.Bool
+}
+
+func (r *closeCountingReader) Close() error {
+	r.closed.Store(true)
+	return nil
+}
+
+// Abort must release a demand loader that is still waiting for private
+// MemoryFiles, as when restore fails before they are registered.
+func TestAsyncMFLoaderAbortReleasesDemandLoader(t *testing.T) {
+	dir := t.TempDir()
+	opts := pgalloc.MemoryFileOpts{
+		DelayedEviction:         pgalloc.DelayedEvictionManual,
+		DisableIMAWorkAround:    true,
+		DisableMemoryAccounting: true,
+		DecommitOnDestroy:       false,
+	}
+	newFile := func(name string) (*pgalloc.MemoryFile, error) {
+		f, err := os.Create(filepath.Join(dir, name))
+		if err != nil {
+			return nil, err
+		}
+		return pgalloc.NewMemoryFile(f, opts)
+	}
+	orig, err := newFile("source")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fr, err := orig.Allocate(hostarch.PageSize, pgalloc.AllocOpts{Kind: usage.Anonymous})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A committed page keeps the loader alive until it is canceled.
+	data, err := orig.MapInternal(fr, hostarch.ReadWrite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data.Head().ToSlice()[0] = 1
+	var metadata, pages bytes.Buffer
+	saved := make(chan error, 1)
+	apfs, err := pgalloc.StartAsyncPagesFileSave(stateio.NewIOWriter(&pages, hostarch.PageSize, 1, 1), func(err error) { saved <- err })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := orig.SaveTo(context.Background(), &metadata, &pgalloc.SaveOpts{PagesFile: apfs}); err != nil {
+		t.Fatal(err)
+	}
+	apfs.MemoryFilesDone()
+	select {
+	case err := <-saved:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("save timed out")
+	}
+	orig.DecRef(fr)
+	orig.Destroy()
+
+	mf, err := newFile("target")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := &closeCountingReader{Reader: bytes.NewReader(pages.Bytes())}
+	loader := NewAsyncMFLoaderWithOptions(io.NopCloser(&metadata), stateio.NewIOReader(reader, hostarch.PageSize, 1, 1), mf, nil, pgalloc.AsyncPagesFileLoadOptions{})
+	if err := loader.WaitMainMFStart(); err != nil {
+		t.Fatal(err)
+	}
+
+	aborted := make(chan error, 1)
+	go func() {
+		loader.Abort()
+		loader.Abort()
+		aborted <- loader.Wait()
+	}()
+	select {
+	case err := <-aborted:
+		if err == nil {
+			t.Fatal("Wait() succeeded after Abort()")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Abort() did not release the loader waiting for private MemoryFiles")
+	}
+	if !reader.closed.Load() {
+		t.Fatal("aborted loader retained the pages file source")
+	}
+	if _, err := mf.MapInternal(fr, hostarch.Read); !errors.Is(err, linuxerr.EIO) {
+		t.Fatalf("MapInternal() after Abort() = %v, want EIO", err)
+	}
+	mf.DecRef(fr)
+	mf.Destroy()
 }
 
 func TestCheckpointRegistrationDuringNotification(t *testing.T) {

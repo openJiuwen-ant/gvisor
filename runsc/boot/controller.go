@@ -817,9 +817,13 @@ func (cm *containerManager) onRestoreFailed(err error) {
 	cm.l.mu.Lock()
 	cm.l.state = restoreFailed
 	cm.l.restoreErr = err
+	r := cm.restorer
 	cm.restorer = nil
 	cm.l.mu.Unlock()
 	cm.l.restoreDone.Broadcast()
+	if r != nil && r.asyncMFLoader != nil {
+		r.asyncMFLoader.Abort()
+	}
 }
 
 func (cm *containerManager) onRestoreDone(s Savings) {

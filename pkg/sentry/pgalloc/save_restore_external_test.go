@@ -17,6 +17,7 @@ package pgalloc
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/hostarch"
 	"gvisor.dev/gvisor/pkg/sentry/checkpoint"
 	"gvisor.dev/gvisor/pkg/sentry/memmap"
@@ -51,7 +53,7 @@ func (r *countingPagesReader) ReadAt(p []byte, off int64) (int, error) {
 // Demand loading must retain the source after metadata completion, wake for
 // later faults, drain before another save, and stop when unused pages are freed.
 func TestDemandPagesLoad(t *testing.T) {
-	for _, finish := range []string{"await", "cancel", "prefetch"} {
+	for _, finish := range []string{"await", "cancel", "prefetch", "abort"} {
 		t.Run(finish, func(t *testing.T) {
 			dir := t.TempDir()
 			orig := newTestMemoryFile(t, filepath.Join(dir, "source"), false)
@@ -101,6 +103,30 @@ func TestDemandPagesLoad(t *testing.T) {
 			}
 			if got := reader.readBytes.Load(); got != 0 {
 				t.Fatalf("prefetched %d bytes", got)
+			}
+			if finish == "abort" {
+				apfl.Abort()
+				apfl.Abort()
+				select {
+				case err := <-loaded:
+					if !errors.Is(err, linuxerr.EIO) {
+						t.Fatalf("aborted loader returned %v, want EIO", err)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatal("aborted loader did not finish")
+				}
+				if !reader.closed.Load() {
+					t.Fatal("aborted loader retained its source")
+				}
+				if got := reader.readBytes.Load(); got != 0 {
+					t.Fatalf("aborted loader read %d bytes", got)
+				}
+				if _, err := mf.MapInternal(fr, hostarch.Read); !errors.Is(err, linuxerr.EIO) {
+					t.Fatalf("MapInternal() after Abort() = %v, want EIO", err)
+				}
+				mf.DecRef(fr)
+				mf.Destroy()
+				return
 			}
 			first := memmap.FileRange{Start: fr.Start, End: fr.Start + hostarch.PageSize}
 			if got := readTestRange(t, mf, first); !bytes.Equal(got, bytes.Repeat([]byte{0xab}, int(hostarch.PageSize))) {
