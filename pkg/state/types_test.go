@@ -52,3 +52,16 @@ func TestBinaryErrors(t *testing.T) {
 		t.Fatalf("Load = %v, want %v", err, errBinary)
 	}
 }
+
+func TestLegacyCheckpointFieldOrder(t *testing.T) {
+	current := []string{"a", "b", "c"}
+	got := defaultOrder(current, []string{"a", "c"}, "b")
+	if len(got) != 3 || got[0] != 0 || got[1] != -1 || got[2] != 1 {
+		t.Errorf("bad migration map: %v", got)
+	}
+	for _, saved := range [][]string{{"a", "b"}, {"c", "a"}, {"a"}, {"a", "c", "d"}, {"a", "x"}} {
+		if defaultOrder(current, saved, "b") != nil {
+			t.Errorf("accepted unrelated schema: %v", saved)
+		}
+	}
+}

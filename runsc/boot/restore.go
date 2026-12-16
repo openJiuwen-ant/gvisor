@@ -235,7 +235,8 @@ func newProcInternalData(conf *config.Config, spec *specs.Spec) *proc.InternalDa
 // all containers and triggers the full sandbox restore after the last
 // container is restored.
 type restorer struct {
-	mu sync.Mutex
+	legacyCheckpoint bool
+	mu               sync.Mutex
 
 	// totalContainers is the number of containers expected to be restored in
 	// the sandbox. Sandbox restore can only happen, after all containers have
@@ -491,6 +492,9 @@ func (r *restorer) restore(l *Loader) error {
 		vfs.CtxRestoreFilesystemFDMap:     restoreMnts.fdmap,
 		pgalloc.CtxMemoryFileMap:          restoreMnts.mfmap,
 		devutil.CtxDevGoferClientProvider: l.k,
+	}
+	if r.legacyCheckpoint {
+		ctxValues[kernel.LegacyCheckpointRestore{}] = true
 	}
 	ctx = context.WithValues(ctx, ctxValues)
 	if l.fsRestore != nil {

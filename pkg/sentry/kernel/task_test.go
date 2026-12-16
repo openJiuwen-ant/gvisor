@@ -19,7 +19,9 @@ import (
 
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/sentry/checkpoint"
+	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/sched"
+	"gvisor.dev/gvisor/pkg/sentry/mm"
 )
 
 func TestTaskCPU(t *testing.T) {
@@ -110,5 +112,34 @@ func TestMatchesPathsDefaultRoot(t *testing.T) {
 	rid := checkpoint.ResourceID{Path: "/"}
 	if !matchesPaths(rid, pathsMap, true /* isTmpfs */) {
 		t.Errorf("matchesPaths(%+v, isTmpfs=true) = false, want true", rid)
+	}
+}
+
+func TestLegacyCheckpointPendingExec(t *testing.T) {
+	root := auth.NewRootUserNamespace()
+	k := &Kernel{rootUserNamespace: root, tasks: newTaskSet(NewRootPIDNamespace(root))}
+	creds := auth.NewRootCredentials(root)
+	current, pending := &mm.MemoryManager{}, &mm.MemoryManager{}
+	exec := &runExecveAfterSiblingExitStop{
+		image:    &TaskImage{MemoryManager: pending},
+		newCreds: creds,
+	}
+	task := &Task{image: TaskImage{MemoryManager: current}, runState: exec}
+	task.creds.Store(creds)
+	k.tasks.Root.tids[task] = 1
+
+	exec.newCreds = auth.NewRootCredentials(auth.NewRootUserNamespace())
+	if err := k.restoreLegacyUserNamespaces(); err == nil {
+		t.Fatal("accepted pending exec in a different user namespace")
+	}
+	if current.UserNamespace() != nil || pending.UserNamespace() != nil {
+		t.Fatal("changed namespaces before validating the pending exec")
+	}
+	exec.newCreds = creds
+	if err := k.restoreLegacyUserNamespaces(); err != nil {
+		t.Fatal(err)
+	}
+	if current.UserNamespace() != root || pending.UserNamespace() != root {
+		t.Fatal("legacy restore must initialize both the active and pending exec address spaces")
 	}
 }

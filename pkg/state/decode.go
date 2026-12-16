@@ -363,8 +363,17 @@ func (od *objectDecoder) load(slot int, objPtr reflect.Value, wait bool, fn func
 	// to match what's expected by the decoder. The "slot" parameter here
 	// is in terms of the local type, where the fields in the encoded
 	// object are in terms of the wire object's type, which might be in a
-	// different order (but will have the same fields).
-	v := *od.encoded.Field(od.rte.FieldOrder[slot])
+	// different order or omit a field with an explicit default.
+	idx := od.rte.FieldOrder[slot]
+	if idx < 0 {
+		value := reflect.ValueOf(od.rte.missingValue)
+		if wait || fn != nil || !value.IsValid() || value.Type() != objPtr.Elem().Type() {
+			Failf("invalid default for %s slot %d", od.rte.Name, slot)
+		}
+		objPtr.Elem().Set(value)
+		return
+	}
+	v := *od.encoded.Field(idx)
 	od.ds.decodeObject(od.ods, objPtr.Elem(), v)
 	if wait {
 		// Mark this individual object a blocker.

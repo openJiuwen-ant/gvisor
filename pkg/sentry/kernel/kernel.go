@@ -1126,6 +1126,43 @@ func (k *Kernel) invalidateUnsavableMappings(ctx context.Context) error {
 	return nil
 }
 
+// LegacyCheckpointRestore marks a split checkpoint that needs missing kernel fields restored.
+type LegacyCheckpointRestore struct{}
+
+func (k *Kernel) restoreLegacyUserNamespaces() error {
+	// Legacy images have no tracer credential or per-mm namespace snapshot.
+	// Never infer these for traced tasks or nested user namespaces.
+	root := k.RootUserNamespace()
+	if root == nil {
+		return fmt.Errorf("legacy checkpoint restore without root user namespace")
+	}
+	tasks := k.RootPIDNamespace().Tasks()
+	for _, t := range tasks {
+		if t.Tracer() != nil || t.Credentials() == nil || t.UserNamespace() != root {
+			return fmt.Errorf("legacy checkpoint restore requires untraced tasks in the root user namespace")
+		}
+		if r, ok := t.runState.(*runExecveAfterSiblingExitStop); ok {
+			if r == nil || r.image == nil || r.image.MemoryManager == nil || r.newCreds == nil || r.newCreds.UserNamespace != root {
+				return fmt.Errorf("legacy checkpoint restore requires a valid pending exec in the root user namespace")
+			}
+		}
+	}
+	// An exec waiting for sibling threads to exit owns a second address space
+	// that becomes active as soon as the restored task completes the exec.
+	setUserNS := func(m *mm.MemoryManager) {
+		if m != nil && m.UserNamespace() == nil {
+			m.SetUserNamespace(root)
+		}
+	}
+	for _, t := range tasks {
+		setUserNS(t.image.MemoryManager)
+		if r, ok := t.runState.(*runExecveAfterSiblingExitStop); ok {
+			setUserNS(r.image.MemoryManager)
+		}
+	}
+	return nil
+}
+
 // LoadFrom restores k from r.
 //
 // Preconditions: k is not in use.
@@ -1166,9 +1203,23 @@ func (k *Kernel) LoadFrom(ctx context.Context, r io.Reader, asyncMFLoader *Async
 
 	// Load the kernel state.
 	kernelStart := time.Now()
-	stats, err := state.Load(ctx, r, k)
+	var defaults map[string]state.FieldDefault
+	if ctx.Value(LegacyCheckpointRestore{}) == true {
+		defaults = map[string]state.FieldDefault{
+			"pkg/sentry/kernel.Task":      {Name: "ptracerCreds", Value: (*auth.Credentials)(nil)},
+			"pkg/sentry/kernel.TaskImage": {Name: "NotDumpable", Value: true},
+			"pkg/sentry/mm.MemoryManager": {Name: "userNS", Value: (*auth.UserNamespace)(nil)},
+		}
+	}
+	stats, err := state.LoadWithDefaults(ctx, r, k, defaults)
 	if err != nil {
 		return err
+	}
+	if defaults != nil {
+		if err := k.restoreLegacyUserNamespaces(); err != nil {
+			return err
+		}
+		log.Infof("Legacy split checkpoint schema migrated")
 	}
 	log.Infof("Kernel load stats: %s", stats.String())
 	log.Infof("Kernel load took [%s].", time.Since(kernelStart))

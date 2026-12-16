@@ -108,6 +108,18 @@ func Save(ctx context.Context, w io.Writer, rootPtr any) (Stats, error) {
 
 // Load loads a checkpoint.
 func Load(ctx context.Context, r io.Reader, rootPtr any) (Stats, error) {
+	return LoadWithDefaults(ctx, r, rootPtr, nil)
+}
+
+// FieldDefault describes one field absent from an older serialized type.
+type FieldDefault struct {
+	Name  string
+	Value any
+}
+
+// LoadWithDefaults permits exactly one named omission per specified type.
+// Remaining fields must appear in the original order. Defaults apply to this load only.
+func LoadWithDefaults(ctx context.Context, r io.Reader, rootPtr any, defaults map[string]FieldDefault) (Stats, error) {
 	// Create the decoding state.
 	ds := decodeState{
 		ctx:      ctx,
@@ -115,6 +127,8 @@ func Load(ctx context.Context, r io.Reader, rootPtr any) (Stats, error) {
 		types:    makeTypeDecodeDatabase(),
 		deferred: make(map[objectID]wire.Object),
 	}
+
+	ds.types.defaults = defaults
 
 	// Attempt our decode.
 	err := safely(func() {

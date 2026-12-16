@@ -32,8 +32,9 @@ type typeEntry struct {
 // reconciledTypeEntry is a reconciled entry in the typeDatabase.
 type reconciledTypeEntry struct {
 	wire.Type
-	LocalType  reflect.Type
-	FieldOrder []int
+	LocalType    reflect.Type
+	FieldOrder   []int
+	missingValue any // For the one slot mapped to -1, if any.
 }
 
 // typeEncodeDatabase is an internal TypeInfo database for encoding.
@@ -54,6 +55,7 @@ func makeTypeEncodeDatabase() typeEncodeDatabase {
 
 // typeDecodeDatabase is an internal TypeInfo database for decoding.
 type typeDecodeDatabase struct {
+	defaults map[string]FieldDefault
 	// byID maps by ID to type.
 	byID []*reconciledTypeEntry
 
@@ -97,6 +99,26 @@ func lookupTypeInfo(typ reflect.Type) (wire.Type, bool) {
 		return wire.Type{}, false
 	}
 	return wire.Type{Name: t.StateTypeName(), Fields: t.StateFields()}, true
+}
+
+// defaultOrder accepts a single insertion into an otherwise identical schema.
+func defaultOrder(current, saved []string, field string) []int {
+	i := slices.Index(current, field)
+	if i < 0 || len(saved)+1 != len(current) || !slices.Equal(current[:i], saved[:i]) || !slices.Equal(current[i+1:], saved[i:]) {
+		return nil
+	}
+	order := make([]int, len(current))
+	for j := range order {
+		switch {
+		case j < i:
+			order[j] = j
+		case j == i:
+			order[j] = -1
+		default:
+			order[j] = j - 1
+		}
+	}
+	return order
 }
 
 // Lookup looks up or registers the given object.
@@ -216,6 +238,13 @@ func (tbd *typeDecodeDatabase) Lookup(id typeID, typ reflect.Type) *reconciledTy
 	// field name does not match, it will be caught in the general purpose
 	// code below.
 	if len(fields) != len(pending.Fields) {
+		if def, ok := tbd.defaults[name]; ok {
+			if order := defaultOrder(fields, pending.Fields, def.Name); order != nil {
+				rte.FieldOrder, rte.missingValue = order, def.Value
+				tbd.byID[id-1] = rte
+				return rte
+			}
+		}
 		Failf("type %q contains different fields: %v (decode) and %v (encode)",
 			name, fields, pending.Fields)
 	}
